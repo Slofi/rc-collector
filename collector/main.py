@@ -28,6 +28,7 @@ UART_BAUD     = 115200
 BUFFER_SIZE   = 200     # max observations in ring buffer
 COLLECTOR_ID  = "RC1"   # identifies this unit in OM
 RELAY_INTERVAL_MS = 3000 # pace mesh DMs from T114 back to OM
+RELAY_RETRY_MS = 1200    # repeat control markers after the T114 has time to queue them
 
 # ── Ring buffer ────────────────────────────────────────────────────────────────
 # Each entry: raw OBS line as received from T114
@@ -54,21 +55,41 @@ def parse_obs(line):
     except Exception:
         return False
 
+def decode_line(raw):
+    """Decode one UART line using MicroPython-compatible APIs."""
+    raw = raw.strip()
+    if not raw:
+        return ''
+    try:
+        return raw.decode('utf-8').strip()
+    except UnicodeError:
+        return ''.join(chr(b) if 32 <= b < 127 else '' for b in raw).strip()
+
 # ── Stats / dump ───────────────────────────────────────────────────────────────
 def dump_stats():
     print("RC stats: buf={} adv={} rx={} dropped={} err={}".format(
         len(_buf), _stats['adv'], _stats['rx'], _stats['dropped'], _stats['parse_err']))
 
 # ── DM delivery via RELAY| protocol ───────────────────────────────────────────
+def relay_line(uart, payload, repeat=1, gap_ms=RELAY_RETRY_MS):
+    data = ("RELAY|" + payload + "\r\n").encode()
+    for i in range(repeat):
+        uart.write(data)
+        if i + 1 < repeat:
+            time.sleep_ms(gap_ms)
+
 def deliver_relay(uart):
     entries = list(_buf)  # snapshot
+    _buf.clear()           # clear before sending — new obs continue accumulating cleanly
+    _stats['adv'] = 0
+    _stats['rx'] = 0
     print("RELAY: {} entries".format(len(entries)))
-    uart.write("RELAY|OMCOLLECT_START|{}|{}\r".format(COLLECTOR_ID, len(entries)).encode())
+    relay_line(uart, "OMCOLLECT_START|{}|{}".format(COLLECTOR_ID, len(entries)), repeat=2)
     time.sleep_ms(RELAY_INTERVAL_MS)
     for line in entries:
-        uart.write(("RELAY|" + line + "\r").encode())
+        relay_line(uart, line)
         time.sleep_ms(RELAY_INTERVAL_MS)
-    uart.write("RELAY|OMCOLLECT_END\r".encode())
+    relay_line(uart, "OMCOLLECT_END", repeat=2)
 
 # ── Main loop ──────────────────────────────────────────────────────────────────
 def main():
@@ -88,7 +109,7 @@ def main():
                 line_buf += chunk
                 while b'\n' in line_buf:
                     raw, line_buf = line_buf.split(b'\n', 1)
-                    line = raw.decode('utf-8', 'ignore').strip()
+                    line = decode_line(raw)
 
                     if line.startswith('OBS|'):
                         if parse_obs(line):
@@ -105,9 +126,13 @@ def main():
                         deliver_relay(uart)
 
                     elif line == 'OMCOUNT':
-                        uart.write("RELAY|OMCOUNT_RESULT|{}|{}\r".format(COLLECTOR_ID, len(_buf)).encode())
-                        time.sleep_ms(500)
-                        uart.write("RELAY|OMCOLLECT_END\r".encode())
+                        print("OMCOUNT request | count={}".format(len(_buf)))
+                        time.sleep_ms(300)
+                        print("OMCOUNT send result")
+                        relay_line(uart, "OMCOUNT_RESULT|{}|{}".format(COLLECTOR_ID, len(_buf)), repeat=2)
+                        time.sleep_ms(RELAY_RETRY_MS)
+                        print("OMCOUNT send end")
+                        relay_line(uart, "OMCOLLECT_END", repeat=2)
 
         # Print stats every 60s
         if time.ticks_diff(time.ticks_ms(), last_stats) > 60_000:

@@ -1,18 +1,104 @@
+updated:: 2026-11-03 (S480 — uncommitted firmware found, Open to-dos) · 2026-05-28
+
 # RC — Remote Collector
 
-## Overview
+> ⚠️ **SECURITY (found by Claude, 2026-11-29, S526):** the T114/Argus admin password below (line "Current T114 admin password") is in the PUBLIC GitHub repo `Slofi/rc-collector` (pushed in `a219cc5`, on `origin/main`; anonymous `git ls-remote` answers = public). Recommended to Filip: (1) change Argus's admin password (he types it), (2) keep it in the password manager, only a pointer here, (3) the old copy in the public history is harmless after (1); rewrite/private = his call. Nothing changed yet.
 
-Fork of MeshCore RPTR firmware to add identity-bearing passive observations over serial, enabling an attached RP2040/PiZero collector board to build per-node RF intel from a remote vantage point and deliver it to OverMesh over the mesh.
+> **📇 Quick-reference card → [[rc-collector-overview]]** (`rc-collector-overview.md`)
+> Crucial info / Quick Commands / Troubleshooting-Recovery live in the card (for Filip + Haskill).
+> This file = full context, decisions & changelog (for Claude).
 
-**Linked project:** [OverMesh](/home/slofi/Projects/overmesh/notes.md) — RC observations feed into OM's `passive_obs` system. See "Passive Mesh Intelligence" and "Remote Collector" sections.
+## Current Session Notes
 
-- **Status:** Active and live-tested end to end on TestBox. Login bugs mostly fixed, but remote `advert` can still poison the next login until T114 restart. T114 flashed with `3486eda6` (2026-05-16); OM latest fix is `6bd8e5e`.
-- **Firmware repo:** https://github.com/Slofi/overmesh-RC (public, forked from meshcore-dev/MeshCore)
-- **Hardware target:** nRF52840 + HT-RA62, primary: T114 v1 (spare, MC-compatible); fallback: Faketec board
-- **Collector:** RP2040-PiZero (off-grid) / Pi Pico 2W (urban, WiFi POST to OM API)
-- **Build system:** PlatformIO
+### 2026-05-27 — Argus RPTR manage/login diagnosis
+
+- TestBox OM had a stale Argus contact `ce2192c987bc...` named `Heltec_T114 Repeater`; removed it from OM, then reconnected Argus and forced a manual `advert`.
+- Argus relearned correctly as `Argus mobile RPTR`, key `ce2192c987bcbb9ed1700bf0f14dc70b1ad681c655338ef9e19791b1bbc531d0`, position `46.042632, 14.501452`.
+- Serial CLI after reconnect confirmed:
+  - `get public.key` -> same `ce2192...` key
+  - `get name` -> `Argus mobile RPTR`
+  - `get radio` -> `869.6179809,62.5,8,8`
+  - `get repeat` -> `on`
+  - `get advert.interval` -> `240`
+  - `get flood.advert.interval` -> `13`
+  - `get tx` -> `22`
+- OM status/ping proves RF reachability. After one test, OM observed Argus RF activity with SNR about `8.25`; Argus is not a wrong-key or wrong-radio problem.
+- `clock sync` fixed stale remote reply timestamps; after that, a remote `get name` command replied once with current timestamp.
+- Repeated RPTR Manage login attempts still timed out, and after those attempts remote CLI replies stopped arriving again, matching the existing "login sessions can require T114 restart" failure mode.
+- Local firmware patch started in `firmware/examples/simple_repeater/MyMesh.cpp`: if a remote CLI command arrives by flood route, reply by flood instead of a possibly stale cached direct path.
+- Build passed:
+  - `pio run -e Heltec_t114_without_display_repeater_bridge_rs232`
+  - Output ZIP: `firmware/.pio/build/Heltec_t114_without_display_repeater_bridge_rs232/firmware.zip`
+- Flash pending:
+  - `pio run -e Heltec_t114_without_display_repeater_bridge_rs232 --target upload --upload-port /dev/ttyACM2` timed out entering bootloader.
+  - 1200-baud touch did not switch the T114 from normal `Heltec_HT-n5262` app mode to bootloader.
+  - Next step: manually double-tap/reset T114 into bootloader, then upload the built firmware and retest OM RPTR Manage login/read/commands.
+
+**After manual bootloader reset:**
+- Flash succeeded on `/dev/ttyACM2`; PlatformIO reported `Device programmed`.
+- First post-flash RF tests were good:
+  - OM status request got a real response from Argus (`bat=3854 mV`, RSSI about `-49`, SNR about `11.75`).
+  - RPTR Manage login-only with password `root` succeeded as admin.
+  - Remote `get name` replied `> Argus mobile RPTR`.
+  - Remote `clock sync` replied `OK - clock set`.
+- Then overlapping admin operations (`read` and `advert`/commands in parallel during testing) caused remote CLI/status responses to stop again. RF RX logs still show Argus packets, but no `STATUS_RESPONSE` or CLI DM replies arrive.
+- Live `OMCOUNT` was sent but no `OMCOUNT_RESULT` event arrived. This may be the same remote-admin response wedge, not necessarily an RP2040 count bug.
+- OM local collector stats endpoint was fixed in `/home/slofi/overmesh/db.py`: `collector_id = NULL` rows now report as `unknown` instead of crashing JSON sorting. Current TestBox stats: `RC1: 52`, `unknown: 105`.
+- Next fixes:
+  - Add OM-side per-radio/per-contact serialization for remote admin/read/RC commands so UI/tests cannot overlap login/read/advert/OMCOUNT operations.
+  - After physical Argus reset, retest one command at a time: login-only -> `clock sync` -> `get name` -> `OMCOUNT` -> poll `rc_collect_events`.
+
+**Retest after reset + OM serialization:**
+- RF status works with a real response from Argus: `bat=3890 mV`, RSSI about `-59`, SNR about `9.0`.
+- Login-only still times out, but remote admin CLI works because MHQ/TestBox is already in Argus ACL:
+  - `get name` -> `> Argus mobile RPTR`
+  - `clock sync` -> `OK - clock set`
+- `OMCOUNT` reaches the T114. USB debug showed:
+  - `OMCOUNT`
+  - but no `RC UART -> ...`, no `OMCOUNT_RESULT`, and `rc_collect_events` stayed empty.
+- Current narrowed issue for Obs count / RC commands: T114 RF/admin path is delivering the command, but the T114<->RP2040 hardware UART collector path is not returning a RELAY response. Check RP2040 power/script/wiring next. TestBox `lsusb` currently does not show a RP2040 USB device; that may be normal if the collector is only wired by UART and power, but it means we cannot inspect the RP2040 over USB from TestBox right now.
+- Repeat clean test after Argus restart confirmed the same:
+  - T114 USB debug while sending a single `OMCOUNT` showed `OMCOUNT`.
+  - No `RC UART -> ...`, no `RELAY|OMCOUNT_RESULT`, no `rc_collect_events` entry.
+  - Conclusion: OM RF path and T114 command dispatch are good; live Obs count is blocked at RP2040 collector availability/UART/script.
+- RP2040 connected over USB as MicroPython `/dev/ttyACM3`; root cause found:
+  - `main.py` crashed on `raw.decode('utf-8', 'ignore')` with `UnicodeError` under MicroPython, so the collector loop was dead and could not answer `OMCOUNT`.
+  - Patched `collector/main.py` with MicroPython-safe `decode_line()`.
+  - Uploaded patched `main.py` to RP2040 and reset it; collector now starts cleanly.
+- Live `OMCOUNT` now works end-to-end:
+  - T114 receives `OMCOUNT`.
+  - RP2040 prints `OMCOUNT request | count=1` and sends relay result/end lines with pacing/retry.
+  - OM receives/parses `OMCOUNT_RESULT|RC1|1`.
+  - `rc_collect_events` returns one count-only event: `collector_id=RC1`, `obs_count=1`.
+- UART relay still occasionally drops one character (`OMCOUNT_RESLT`, `OMOLLECT_END` seen). OM parser now tolerates the observed `OMCOUNT_RESLT` typo and deduplicates repeated count results. RP2040 sends count/end twice to improve odds over the noisy UART path.
+- Follow-up test after OM parser hardening:
+  - A fresh `OMCOUNT` after OM restart returned cleanly: `OMCOUNT_RESULT|RC1|0`; OM recorded a count-only event with `collector_id=RC1`, `obs_count=0`.
+  - Earlier full `OMCOLLECT` with one buffered entry reached the RP2040 and cleared the buffer, but relay markers were corrupted (`OMCOLLET_START`, `OMCOLLECT_EN` observed) and were not fully recorded before the parser gate was hardened.
+  - OM now tolerates the observed malformed start/count/end markers in both the DM forwarding gate and the collector parser.
+  - Remaining robustness issue: the T114<->RP2040 text relay is still byte-loss sensitive. Next firmware/protocol improvement should be framed messages with sequence/checksum/ACK or a resend window, rather than relying on fuzzy parsing of corrupted protocol words.
+- Fix pass:
+  - T114 firmware `main.cpp` line reader was hardened locally: it now accepts CR/LF cleanly and discards overlong/partial lines instead of turning a full buffer into a fake truncated command.
+  - Firmware build passed for `Heltec_t114_without_display_repeater_bridge_rs232`; flashing still requires putting Argus/T114 into bootloader.
+  - RP2040 `collector/main.py` now sends all relay lines as CRLF-framed records through one helper and repeats critical start/count/end markers with pacing.
+  - Updated script was uploaded to the connected RP2040 on `/dev/ttyACM3` and reset.
+  - Live retest after OM restart:
+    - `OMCOUNT` returned `OMCOUNT_RESULT|RC1|1`.
+    - `OMCOLLECT` with the current empty buffer completed and OM recorded a completed `RC1` collection with `obs_count=0`.
+- 2026-05-28 follow-up:
+  - T114/Argus was reconnected as `/dev/ttyACM2`; RP2040 was `/dev/ttyACM3`.
+  - Hardened T114 firmware flashed successfully with PlatformIO target `Heltec_t114_without_display_repeater_bridge_rs232`; upload entered DFU automatically and reported `Device programmed`.
+  - Post-flash local USB CLI confirmed `get name` -> `Argus mobile RPTR`; local `advert` returned `OK - Advert sent` and refreshed the RF route.
+  - RP2040 briefly ended up in raw REPL during diagnostics; exited raw REPL, soft-reset it, and verified boot banner `RC collector ready | buf_size=200 id=RC1`.
+  - Remote `get name` works after flash.
+  - Remote `OMCOUNT` works end-to-end again. Live replies still show occasional single-character marker corruption (`OMCOUNT_REULT|RC1|1`), but OM now parses count replies structurally and recorded `collector_id=RC1`, `obs_count=1`.
+  - Remote `OMCOLLECT` completed and OM recorded a completed `RC1` collection. The completed summary showed `obs_count=0` after a count of 1 because the buffered item appeared to be coverage-only `OBS|RX`, which OM intentionally ignores for identity passive intel.
+  - After the final OM restart, `get name` replied cleanly and a fresh `OMCOUNT` returned `OMCOUNT_RESULT|RC1|0`; OM recorded the count-only `RC1` event.
+  - CD-side field test confirmed the RPTR Manage login works from the Cyberdeck, and `RC OBS count` returns a response there too.
 
 ---
+
+## Open to-dos
+- [ ] **Uncommitted firmware work since 2026-05-27 — look at it BEFORE any push (Filip, S480 2026-11-03: "RC collector needs a look before the push"):** `collector/main.py` (+39/−7): control markers `OMCOLLECT_START`/`OMCOLLECT_END` sent twice (`RELAY_RETRY_MS` 1200), `decode_line()` (MicroPython-safe, printable fallback), ring buffer + counters cleared BEFORE relaying, lines end `\r\n` (was `\r`). Identical on CD + TestBox, NOT on GitHub (last push `11351cf` 2026-05-22, repo PUBLIC). Unknown: whether the RP2040 runs this version. Also: this note (`rc-collector.md`) is TRACKED in the public repo and modified since 08-10 → decide untrack (js8-app precedent `bd8a86b`) before any commit; `rc-collector-overview.md` untracked.
 
 ## What it does
 
@@ -180,6 +266,31 @@ Ideas captured after end-to-end validation. RC is always-on, solar-powered — O
 - OM: parse `MSG|...` lines, store in a new `rc_messages` table, display in OM
 
 ## Changelog
+
+### 2026-05-21 — OBS|ADV extended with name + GPS; OM creates contacts from RC data
+
+**Firmware (`705e0ac2` → `Slofi/overmesh-RC`):**
+- `onAdvertRecv()` now parses `AdvertDataParser` for node name + lat/lon
+- New OBS|ADV format: `OBS|ADV|<pubkey>|<rssi>|<snr>|<ts>|<name>|<lat>|<lon>`
+- lat/lon fields empty when advert carries no GPS; name empty when none
+- Firmware release backup: `firmware-releases/T114_repeater_bridge_rs232_705e0ac2.zip`
+- Argus T114 reflashed and back on balcony
+
+**OM (`cdb8c48` → `Slofi/overmesh`):**
+- `_handle_rc_collector_line()` parses extended OBS|ADV fields (name, lat, lon)
+- Unknown nodes → synthetic contact created in live contacts + pushed to SSE map
+- Known contacts enriched with adv_lat/lon if not previously set
+- path_hash_mode connect-time failure: no longer corrupts saved config; 3×10s retry added
+
+**Collector (RP2040 main.py):**
+- SD card storage attempted — 32GB card formatted FAT32, all 12 SPI pin combos failed ("no SD card")
+- Board: RP2040-PiZero, no visible markings, SD slot exists but pins unknown
+- Reverted to RAM ring buffer; sdcard.py left on board (harmless)
+- Need board schematic or smaller card to retry
+
+**Pending:**
+- RC "Obs count" button queries local OM DB (misleading) — fix pending
+- OMCOLLECT end-to-end verification pending (Argus was freshly booted when tested)
 
 ### 2026-05-16 — OM contact/map refresh from RPTR Manage
 
