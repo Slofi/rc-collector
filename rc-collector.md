@@ -10,6 +10,12 @@ updated:: 2026-11-03 (S480 — uncommitted firmware found, Open to-dos) · 2026-
 
 ## Current Session Notes
 
+### 2026-12-01 (S529, Claude, CD) — repo tidied: collector script committed, identity switched to Slofi
+
+- `collector/main.py` held the 2026-05-27/28 fixes (MicroPython-safe `decode_line()`, CRLF-framed `relay_line()` with repeated markers) that run on the RP2040 but were never committed. **Committed + pushed as `96838ec`** with this note and the overview card. The RP2040 was not connected: the deployed copy was NOT re-read (the "it runs this" claim rests on the May notes above).
+- **Git identity (Filip: "Switch to Slofi.."):** this repo and `firmware/` had a LOCAL identity `Filip <protonmail>` (all commits since May); removed, both now use the global `Slofi`. The new commit was re-authored with `--reset-author` (tree unchanged); older commits stay as they are.
+- **Firmware (`overmesh-RC`):** nothing to do. Argus runs `aa75a692`; GitHub `main` is `bbf24a9` = `aa75a692` + `fd4c650` (STM32WL build fix) + its revert, net no change. Checked over SSH in a scratch repo (no fetch into this synced folder); CD's local tracking ref is just older.
+
 ### 2026-05-27 — Argus RPTR manage/login diagnosis
 
 - TestBox OM had a stale Argus contact `ce2192c987bc...` named `Heltec_T114 Repeater`; removed it from OM, then reconnected Argus and forced a manual `advert`.

@@ -1,7 +1,7 @@
 type:: project-overview
 project:: rc-collector
 tags:: #overview
-updated:: 2026-11-29 (S526, Claude — Argus: public-repo password found, hangs on `advert` over the air, owner info lost across a restart) · 2026-11-03 (S480 — uncommitted firmware work flagged) · 2026-10-14 (S451 — ## Progress section added) · 2026-07-11
+updated:: 2026-12-01 (S529, Claude — collector script committed + pushed `96838ec`, repo identity switched to Slofi) · 2026-11-29 (S526, Claude — Argus: public-repo password found, hangs on `advert` over the air, owner info lost across a restart) · 2026-11-03 (S480 — uncommitted firmware work flagged) · 2026-10-14 (S451 — ## Progress section added) · 2026-07-11
 
 # RC — Remote Collector — Overview Card
 
@@ -21,7 +21,7 @@ updated:: 2026-11-29 (S526, Claude — Argus: public-repo password found, hangs 
 | **Updated** | 2026-05-28 |
 
 ## Progress
-*As of 2026-11-29 (S526, Claude, from the Tanmatsu RPTR tests) · Manager: Claude*
+*As of 2026-12-01 (S529, Claude, CD) · Manager: Claude* · S529: the RP2040 collector script (May fixes) committed + pushed `96838ec`; both repos now commit as Slofi; firmware unchanged (Argus = `aa75a692`, on GitHub). · *Earlier, as of 2026-11-29 (S526, Claude, from the Tanmatsu RPTR tests)*
 - [ ] **Argus misbehaves over the air (S526, Claude, 2026-11-29, NOT proven at its serial):** `advert` / `advert.zerohop` hung it 3× (power cycle needed); a `set owner.info` answered "OK" was lost across a restart; its CLI wants `password <old> <new>`. Retired as a Tanmatsu test repeater (Filip). Its admin password is in the PUBLIC repo and still unchanged.
 *Earlier, as of 2026-11-03 (S480, Claude)*
 - [x] RC firmware patch: identity-bearing OBS|ADV/ANON/PEER + coverage OBS|RX over serial
